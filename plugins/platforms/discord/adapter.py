@@ -650,14 +650,15 @@ class DiscordAdapter(BasePlatformAdapter):
                     if rid.strip().isdigit()
                 }
 
-            # Set up intents.
+            # Set up intents — start from Intents.none() so we only request
+            # exactly what the bot needs, avoiding accidental privileged-intent
+            # requests that haven't been enabled in the Developer Portal.
             # Message Content is required for normal text replies.
             # Server Members is only needed when the allowlist contains usernames
-            # that must be resolved to numeric IDs. Requesting privileged intents
-            # that aren't enabled in the Discord Developer Portal can prevent the
-            # bot from coming online at all, so avoid requesting members intent
-            # unless it is actually necessary.
-            intents = Intents.default()
+            # that must be resolved to numeric IDs, or when role-based
+            # authorization (DISCORD_ALLOWED_ROLES) is configured.
+            intents = Intents.none()
+            intents.guilds = True  # Base guild tracking (non-privileged)
             intents.message_content = True
             intents.dm_messages = True
             intents.guild_messages = True
@@ -3181,6 +3182,37 @@ class DiscordAdapter(BasePlatformAdapter):
                 "Discord auto-register from plugin commands failed: %s", e
             )
 
+        # ── Auto-registered skill bundles as native Discord slash commands ──
+        # Bundles are already dispatched by gateway/run.py: a native Discord slash
+        # command invokes _run_simple_slash(), producing text like "/bundle args";
+        # the gateway then resolves the bundle and loads its skills. This block
+        # only mirrors bundles into Discord's autocomplete UI.
+        try:
+            from agent.skill_bundles import list_bundles
+
+            for bundle_info in list_bundles():
+                bundle_name = str(bundle_info.get("slug") or bundle_info.get("name") or "").strip()
+                if not bundle_name:
+                    continue
+                discord_name = bundle_name.lower()[:32]
+                if discord_name in already_registered:
+                    continue
+                auto_cmd = _build_auto_slash_command(
+                    bundle_name,
+                    str(bundle_info.get("description") or f"Run /{bundle_name}"),
+                    "[prompt]",
+                )
+                try:
+                    tree.add_command(auto_cmd)
+                    already_registered.add(discord_name)
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.warning(
+                "Discord auto-register from skill bundles failed: %s", e
+            )
+
+        # ── End auto-registered skill bundles ──
         # Register skills under a single /skill command group with category
         # subcommand groups.  This uses 1 top-level slot instead of N,
         # supporting up to 25 categories × 25 skills = 625 skills.
